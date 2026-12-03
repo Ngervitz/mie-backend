@@ -34,6 +34,7 @@ const emailCallbackRouter = require('./routes/email-callback');
 const affiliateLinksRouter = require('./routes/affiliate-links');
 const affiliateJoinPublicRouter = require('./routes/affiliate-join-public');
 const affiliateJoinPagesRouter = require('./routes/affiliate-join-pages');
+const equifaxLandingPagesRouter = require('./routes/equifax-landing-pages');
 
 const app = express();
 
@@ -93,6 +94,12 @@ app.use(emailCallbackRouter);
 app.use(affiliateLinksRouter);
 // Public affiliate landing + terms (/affiliates/join, /affiliates/terms). Does not expose all of public/.
 app.use('/affiliates', affiliateJoinPagesRouter);
+// Public Equifax partner landing (/equifax). Does not expose all of public/.
+app.use(
+  '/equifax',
+  equifaxLandingPagesRouter,
+  equifaxLandingPagesRouter.jsonErrorHandler,
+);
 // Public affiliate opt-in API (/affiliates/v1/*). Admin /affiliates stays behind auth in server.js.
 app.use(
   '/affiliates',

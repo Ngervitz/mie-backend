@@ -147,4 +147,7 @@ module.exports = {
   // Exact "true" allows public opt-in (/affiliates/v1 invite, terms, OTP). Default off.
   affiliateJoinEnabled:
     optionalTrimmedEnv('AFFILIATE_JOIN_ENABLED') === 'true',
+  // Optional. Equifax partner landing (/equifax). Defaults in equifaxLandingConfig.js.
+  equifaxLandingCouponCode: optionalTrimmedEnv('EQUIFAX_LANDING_COUPON_CODE'),
+  equifaxLandingDestUrl: optionalTrimmedEnv('EQUIFAX_LANDING_DEST_URL'),
 };

@@ -1,0 +1,237 @@
+:root {
+  --efx-bg: #0c1524;
+  --efx-surface: #111d33;
+  --efx-border: rgba(255, 255, 255, 0.12);
+  --efx-text: #f4f6fb;
+  --efx-muted: #b8c4dc;
+  --efx-accent: #e6283a;
+  --efx-accent-hover: #c91f2f;
+  --efx-yellow: #ffc629;
+  --efx-max: 480px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+  background: var(--efx-bg);
+  color: var(--efx-text);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica,
+    Arial, sans-serif;
+  font-size: 16px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+body.efx-modal-open {
+  overflow: hidden;
+}
+
+.page {
+  margin: 0 auto;
+  padding: 12px 16px 24px;
+  max-width: var(--efx-max);
+}
+
+.equifax-hero {
+  position: relative;
+  width: 100%;
+  margin: 0 auto;
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+}
+
+.equifax-hero__img {
+  display: block;
+  width: 100%;
+  height: auto;
+  vertical-align: middle;
+}
+
+.equifax-hero__cta {
+  position: absolute;
+  left: 19.52%;
+  top: 76.3%;
+  width: 60.88%;
+  height: 7.32%;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+  border-radius: 999px;
+}
+
+.equifax-hero__cta:focus {
+  outline: none;
+}
+
+.equifax-hero__cta:focus-visible {
+  outline: 3px solid var(--efx-yellow);
+  outline-offset: 3px;
+}
+
+.efx-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px 16px;
+}
+
+.efx-modal[hidden] {
+  display: none !important;
+}
+
+.efx-modal__backdrop {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: rgba(6, 10, 18, 0.82);
+  cursor: pointer;
+}
+
+.efx-modal__panel {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: 400px;
+  padding: 22px 18px 20px;
+  background: var(--efx-surface);
+  border: 1px solid var(--efx-border);
+  border-radius: 16px;
+  text-align: center;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+}
+
+.efx-modal__close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 36px;
+  height: 36px;
+  border: none;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--efx-text);
+  font-size: 1.5rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.efx-modal__close:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.efx-modal__close:focus-visible {
+  outline: 3px solid var(--efx-yellow);
+  outline-offset: 2px;
+}
+
+.efx-modal__title {
+  margin: 0 0 12px;
+  padding-right: 28px;
+  font-size: 0.98rem;
+  font-weight: 600;
+  color: var(--efx-muted);
+}
+
+.efx-modal__code {
+  margin: 0 0 14px;
+  font-size: 1.85rem;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: var(--efx-yellow);
+  user-select: all;
+}
+
+.efx-modal__hint {
+  margin: 0 0 18px;
+  font-size: 0.92rem;
+  color: var(--efx-muted);
+}
+
+.btn-go {
+  display: inline-block;
+  width: 100%;
+  max-width: 100%;
+  padding: 14px 16px;
+  border: none;
+  border-radius: 10px;
+  font-size: 0.95rem;
+  font-weight: 700;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+  background: var(--efx-accent);
+  color: #fff;
+}
+
+.btn-go:hover {
+  background: var(--efx-accent-hover);
+}
+
+.btn-go:focus-visible {
+  outline: 3px solid var(--efx-yellow);
+  outline-offset: 2px;
+}
+
+.efx-modal__continue {
+  display: inline-block;
+  margin-top: 14px;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--efx-muted);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.efx-modal__continue[hidden] {
+  display: none !important;
+}
+
+.efx-modal__continue:focus-visible {
+  outline: 3px solid var(--efx-yellow);
+  outline-offset: 2px;
+}
+
+.status-msg {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 0.88rem;
+  text-align: left;
+}
+
+.status-msg--warn {
+  background: rgba(255, 198, 41, 0.12);
+  border: 1px solid rgba(255, 198, 41, 0.35);
+  color: #ffe9a8;
+}
+
+.status-msg[hidden] {
+  display: none !important;
+}
+
+@media (min-width: 768px) {
+  .page {
+    max-width: 560px;
+    padding-top: 24px;
+  }
+
+  .efx-modal__panel {
+    padding: 26px 22px 22px;
+  }
+}

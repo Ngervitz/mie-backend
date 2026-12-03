@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="referrer" content="no-referrer" />
+  <title>Equifax Uruguay — Descuento Credizona</title>
+  <link rel="stylesheet" href="/equifax/equifax.css" />
+</head>
+<body>
+  <main class="page">
+    <div class="equifax-hero">
+      <img
+        class="equifax-hero__img"
+        src="/equifax/assets/conoce-control-financiero.png"
+        alt="Conocé tu situación real y tomá el control financiero — Credizona y Equifax Uruguay"
+        width="1199"
+        height="1312"
+        decoding="async"
+      />
+      <button
+        type="button"
+        class="equifax-hero__cta"
+        id="equifax-hero-cta"
+        aria-label="Quiero mi descuento"
+        aria-haspopup="dialog"
+      ></button>
+    </div>
+  </main>
+
+  <div
+    class="efx-modal"
+    id="equifax-modal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="equifax-modal-title"
+    hidden
+    aria-hidden="true"
+  >
+    <button
+      type="button"
+      class="efx-modal__backdrop"
+      id="equifax-modal-backdrop"
+      tabindex="-1"
+      aria-label="Cerrar"
+    ></button>
+    <div class="efx-modal__panel">
+      <button
+        type="button"
+        class="efx-modal__close"
+        id="equifax-modal-close"
+        aria-label="Cerrar ventana"
+      >
+        ×
+      </button>
+      <p class="efx-modal__title" id="equifax-modal-title">
+        Tu código de descuento exclusivo
+      </p>
+      <p class="efx-modal__code" id="equifax-coupon-code"><!--EQUIFAX_COUPON--></p>
+      <p class="efx-modal__hint">
+        Ingresá este código al realizar tu compra en Equifax para obtener tu descuento.
+      </p>
+      <div id="copy-status" class="status-msg status-msg--warn" hidden></div>
+      <button type="button" class="btn-go" id="btn-copy-go">
+        COPIAR CÓDIGO E IR A EQUIFAX
+      </button>
+      <a class="efx-modal__continue" id="btn-continue-equifax" href="/equifax/out" hidden>
+        Continuar a Equifax sin copiar automáticamente
+      </a>
+    </div>
+  </div>
+  <script src="/equifax/equifax.js" defer></script>
+</body>
+</html>
