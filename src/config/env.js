@@ -126,8 +126,8 @@ module.exports = {
   // Optional at boot. HMAC key for affiliate_clicks.ip_hash. Never store the raw IP.
   // Missing at request time → log an error, record no click, 302 without cz_click.
   affiliateIpHashSecret: optionalTrimmedEnv('AFFILIATE_IP_HASH_SECRET'),
-  // Optional at boot. Exact "true" runs POST /jobs/run-affiliate-attribution.
-  // Unset or any other value leaves that job idle. The funnel sync does not read it.
+  // Optional at boot. Exact "true" enables POST /jobs/run-affiliate-attribution.
+  // Unset or any other value leaves that job idle. Not read by run-cz-data-sync.
   affiliateAttributionEnabled:
     optionalTrimmedEnv('AFFILIATE_ATTRIBUTION_ENABLED') === 'true',
   // HMAC for affiliate OTP codes (never store raw OTP). Required at OTP verify/send time.

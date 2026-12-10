@@ -1265,13 +1265,8 @@ router.post('/run-cz-sync', async (req, res) => {
 });
 
 /**
- * Credizona funnel sync (decode Bearer API) — isolated from run-cz-sync.
- * Auth: session cookie (dashboard) or X-Cron-Key.
- * Section gate: cz-funnel via dashboardSections map.
- */
-/**
  * Credizona /solicitudes tip pass (48h window) — estado 8 enqueue only.
- * Auth: session cookie (cz-funnel) or X-Cron-Key. Planned cron: every minute (not wired yet).
+ * Auth: session cookie (cz-funnel) or X-Cron-Key.
  */
 router.post('/run-cz-solicitudes-tip-sync', async (req, res) => {
   logger.info('POST /jobs/run-cz-solicitudes-tip-sync — started');
@@ -1310,34 +1305,17 @@ router.post('/run-cz-solicitudes-tip-sync', async (req, res) => {
   }
 });
 
+/**
+ * Credizona funnel sync (decode Bearer API). Does not run affiliate attribution
+ * (use POST /jobs/run-affiliate-attribution on its own schedule).
+ * Auth: session cookie (dashboard) or X-Cron-Key.
+ */
 router.post('/run-cz-data-sync', async (req, res) => {
   logger.info('POST /jobs/run-cz-data-sync — started');
   try {
     const result = await runCzFunnelSync();
     if (result && result.reason === 'lock_not_acquired') {
       return res.status(409).json(result);
-    }
-    if (result && result.ok === true && result.skipped !== true) {
-      const sol = result.solicitudes;
-      if (!sol || sol.status !== 'error') {
-        try {
-          result.affiliateAttribution = await runAffiliateAttribution({
-            enabled: env.affiliateAttributionEnabled === true,
-          });
-        } catch (attErr) {
-          const message =
-            attErr && attErr.message ? String(attErr.message) : 'unknown';
-          logger.error('affiliate_attribution post-sync failed', {
-            error: message,
-          });
-          result.affiliateAttribution = {
-            ok: false,
-            enabled: env.affiliateAttributionEnabled === true,
-            errors: 1,
-            error: message.slice(0, 300),
-          };
-        }
-      }
     }
     logger.info('cz_funnel_data_sync finished', {
       ok: result.ok,
@@ -1388,10 +1366,10 @@ router.post('/run-cz-data-sync', async (req, res) => {
 
 /**
  * Affiliate attribution. Does not pull Credizona.
- * Also runs fail-open after a successful POST /jobs/run-cz-data-sync when enabled.
  * Auth: session cookie (cz-funnel) or X-Cron-Key.
  * Idle unless AFFILIATE_ATTRIBUTION_ENABLED is exactly "true".
- * No cron is registered here.
+ * Cadence: external cron (cron-job.org) → POST /jobs/run-affiliate-attribution
+ * twice daily (08:05 and 20:05 America/Montevideo). Not chained to run-cz-data-sync.
  */
 router.post('/run-affiliate-attribution', async (req, res) => {
   logger.info('POST /jobs/run-affiliate-attribution — started');

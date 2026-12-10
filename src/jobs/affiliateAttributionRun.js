@@ -2,11 +2,11 @@
 
 /**
  * Job: affiliate_attribution
- * Cadence: none registered. POST /jobs/run-affiliate-attribution
- * (session or X-Cron-Key), after the Credizona funnel sync.
+ * Cadence: POST /jobs/run-affiliate-attribution (session or X-Cron-Key).
+ * External cron twice daily (08:05 / 20:05 America/Montevideo). Not chained
+ * to cz_funnel_data_sync.
  *
- * Does not run inside POST /jobs/run-cz-data-sync and does not write
- * cz_funnel_solicitudes. Idle unless enabled is exactly true.
+ * Does not write cz_funnel_solicitudes. Idle unless enabled is exactly true.
  * prize_eligible stays false. No prizes and no payments.
  *
  * A solicitud stays pending until its attribution upsert succeeds.
