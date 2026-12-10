@@ -36,7 +36,13 @@ const affiliateJoinPublicRouter = require('./routes/affiliate-join-public');
 const affiliateJoinPagesRouter = require('./routes/affiliate-join-pages');
 const equifaxLandingPagesRouter = require('./routes/equifax-landing-pages');
 
+const {
+  supabaseTrafficHttpMiddleware,
+} = require('./middleware/supabaseTrafficContext');
+
 const app = express();
+
+app.use(supabaseTrafficHttpMiddleware);
 
 const EMAIL_ASSETS_ROOT = path.join(__dirname, '..', 'public', 'email-assets');
 

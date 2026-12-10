@@ -59,6 +59,11 @@ const supabase = require('../clients/supabase');
 
 const router = express.Router();
 
+const {
+  supabaseTrafficJobsMiddleware,
+} = require('../middleware/supabaseTrafficContext');
+router.use(supabaseTrafficJobsMiddleware);
+
 const jobState = {
   status: 'idle',
   startedAt: null,

@@ -150,4 +150,7 @@ module.exports = {
   // Optional. Equifax partner landing (/equifax). Defaults in equifaxLandingConfig.js.
   equifaxLandingCouponCode: optionalTrimmedEnv('EQUIFAX_LANDING_COUPON_CODE'),
   equifaxLandingDestUrl: optionalTrimmedEnv('EQUIFAX_LANDING_DEST_URL'),
+  // Paso 0.1 — Supabase traffic aggregates (15 min). Default off; exact "true" enables.
+  supabaseTrafficMetricsEnabled:
+    optionalTrimmedEnv('SUPABASE_TRAFFIC_METRICS_ENABLED') === 'true',
 };
