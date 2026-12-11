@@ -56,11 +56,27 @@ require.cache[supabasePath] = {
   filename: supabasePath,
   loaded: true,
   exports: {
-    rpc: async function (name) {
+    rpc: async function (name, args) {
       if (name === 'acquire_job_lock') return { data: true, error: null };
       if (name === 'release_job_lock') return { data: true, error: null };
       if (name === 'sms_contacts_exclude_old_base_by_ci') {
         return { data: true, error: null };
+      }
+      if (name === 'cz_funnel_upsert_solicitudes_guarded') {
+        const rows = (args && args.p_rows) || [];
+        rows.forEach(function (r) {
+          const czId = Number(r.cz_id);
+          if (!Number.isFinite(czId)) return;
+          solicitudesById.set(czId, {
+            cz_id: czId,
+            ci: r.ci,
+            tracking_data_summary: r.tracking_data_summary || {},
+          });
+        });
+        return {
+          data: { applied: rows.length, skipped: 0 },
+          error: null,
+        };
       }
       return { data: null, error: { message: 'unexpected rpc ' + name } };
     },

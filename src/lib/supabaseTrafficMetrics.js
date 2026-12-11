@@ -1,10 +1,15 @@
 'use strict';
 
+const { randomUUID } = require('crypto');
 const { URL } = require('url');
 const logger = require('./logger');
 const {
   getSupabaseTrafficJob,
 } = require('./supabaseTrafficJobContext');
+const {
+  getSupabaseTrafficOperation,
+} = require('./supabaseTrafficOperationContext');
+const shadowFingerprints = require('./czFunnelShadowFingerprints');
 
 const DEFAULT_BUCKET_MS = 900_000;
 const DEFAULT_MAX_KEYS = 500;
@@ -23,8 +28,19 @@ const WINDOW_LOG_NOTES = {
 /** @type {Map<string, object>} */
 let buckets = new Map();
 
-/** @type {object} */
-let windowCoverage = createEmptyCoverage();
+/** @type {Map<number, object>} */
+let coverageByBucket = new Map();
+
+/** @type {Map<string, object>} granular op aggregates */
+let granularBuckets = new Map();
+
+/** @type {Map<string, object>} job runtime aggregates */
+let jobRuntimeBuckets = new Map();
+
+/** @type {number | null} */
+let lastFlushedBucketStart = null;
+
+const PROCESS_BOOT_ID = randomUUID();
 
 let flushTimer = null;
 let supabaseOrigin = null;
@@ -32,10 +48,23 @@ let supabaseOrigin = null;
 let supabaseUrlOverride = null;
 let enabled = process.env.SUPABASE_TRAFFIC_METRICS_ENABLED === 'true';
 
+function metricsLogEnabled() {
+  return process.env.SUPABASE_TRAFFIC_METRICS_ENABLED === 'true';
+}
+
+function granularEnabled() {
+  return process.env.SUPABASE_TRAFFIC_GRANULAR_ENABLED === 'true';
+}
+
+function instrumentationActive() {
+  return enabled || metricsLogEnabled() || granularEnabled();
+}
+
 function createEmptyCoverage() {
   return {
     fetch_invocations: 0,
     supabase_host_matched: 0,
+    record_samples: 0,
     responses_no_body: 0,
     res_measured_via_stream: 0,
     res_wire_cl_present: 0,
@@ -45,6 +74,13 @@ function createEmptyCoverage() {
     req_unmeasured: 0,
     instrumentation_errors: 0,
   };
+}
+
+function getCoverageForBucketStart(bucketStart) {
+  if (!coverageByBucket.has(bucketStart)) {
+    coverageByBucket.set(bucketStart, createEmptyCoverage());
+  }
+  return coverageByBucket.get(bucketStart);
 }
 
 function getLogPartByteLimit() {
@@ -120,6 +156,10 @@ function packWindowRowsIntoLogParts(params) {
     instrumentation_coverage,
   } = params;
 
+  const process_boot_id = params.process_boot_id;
+  const granular_ops = params.granular_ops;
+  const job_runtime = params.job_runtime;
+
   function buildMeta(partIndex, partCount, rowSlice, withFooter) {
     const meta = {
       window_id,
@@ -133,6 +173,15 @@ function packWindowRowsIntoLogParts(params) {
       meta.totals = totals;
       meta.instrumentation_coverage = instrumentation_coverage;
       meta.notes = WINDOW_LOG_NOTES;
+      if (process_boot_id) {
+        meta.process_boot_id = process_boot_id;
+      }
+      if (granular_ops && granular_ops.length) {
+        meta.granular_ops = granular_ops;
+      }
+      if (job_runtime && job_runtime.length) {
+        meta.job_runtime = job_runtime;
+      }
     }
     return meta;
   }
@@ -229,8 +278,55 @@ function currentBucketStart(nowMs, bucketMs) {
   return Math.floor(nowMs / bucketMs) * bucketMs;
 }
 
-function bucketKey(bucketStart, job, endpoint, method) {
-  return `${bucketStart}|${job}|${method}|${endpoint}`;
+function bucketKey(bucketStart, job, endpoint, method, op) {
+  const base = `${bucketStart}|${job}|${method}|${endpoint}`;
+  if (granularEnabled() && op) {
+    return `${base}|${op}`;
+  }
+  return base;
+}
+
+function parseBucketKey(key) {
+  const parts = key.split('|');
+  const bucketStart = parseInt(parts[0], 10);
+  const job = parts[1] || 'unknown';
+  const method = parts[2] || 'GET';
+  if (parts.length >= 5 && granularEnabled()) {
+    const op = parts[parts.length - 1];
+    const endpoint = parts.slice(3, -1).join('|') || 'unknown';
+    return { bucketStart, job, method, endpoint, op };
+  }
+  const endpoint = parts.slice(3).join('|') || 'unknown';
+  return { bucketStart, job, method, endpoint, op: null };
+}
+
+function granularKey(bucketStart, job, op) {
+  return `app|${bucketStart}|${job}|${op}`;
+}
+
+function createEmptyGranularRow() {
+  return {
+    invocations: 0,
+    errors: 0,
+    duration_ms_sum: 0,
+    duration_ms_max: 0,
+    rows_returned_sum: 0,
+    cz_ids_requested_sum: 0,
+    rows_sent_sum: 0,
+    rpc_applied_sum: 0,
+    rpc_skipped_sum: 0,
+    enqueued_sum: 0,
+    candidates_sum: 0,
+  };
+}
+
+function createEmptyJobRuntimeRow() {
+  return {
+    runs: 0,
+    duration_ms_sum: 0,
+    duration_ms_max: 0,
+    heap_used_delta_max_bytes: 0,
+  };
 }
 
 function createEmptyRow() {
@@ -332,15 +428,15 @@ function resolveJob() {
   return 'unknown';
 }
 
-function getOrCreateRow(bucketStart, job, endpoint, method) {
+function getOrCreateRow(bucketStart, job, endpoint, method, op) {
   const { maxKeys } = getConfig();
-  const key = bucketKey(bucketStart, job, endpoint, method);
+  const key = bucketKey(bucketStart, job, endpoint, method, op);
   let row = buckets.get(key);
   if (row) {
     return row;
   }
   if (buckets.size >= maxKeys) {
-    const fallbackKey = bucketKey(bucketStart, job, '__other__', method);
+    const fallbackKey = bucketKey(bucketStart, job, '__other__', method, op);
     row = buckets.get(fallbackKey);
     if (row) {
       return row;
@@ -360,7 +456,7 @@ function getOrCreateRow(bucketStart, job, endpoint, method) {
  * @param {object} sample
  */
 function recordSample(sample) {
-  if (!enabled) {
+  if (!instrumentationActive()) {
     return;
   }
   try {
@@ -369,7 +465,13 @@ function recordSample(sample) {
     const job = sample.job || 'unknown';
     const endpoint = sample.endpoint || 'unknown';
     const method = sample.method || 'GET';
-    const row = getOrCreateRow(bucketStart, job, endpoint, method);
+    const op = sample.op || null;
+    const row = getOrCreateRow(bucketStart, job, endpoint, method, op);
+    const coverage = getCoverageForBucketStart(bucketStart);
+
+    coverage.fetch_invocations += 1;
+    coverage.supabase_host_matched += 1;
+    coverage.record_samples += 1;
 
     row.requests += 1;
     const duration = sample.durationMs || 0;
@@ -383,37 +485,43 @@ function recordSample(sample) {
     if (sample.wireReqClBytes != null) {
       row.wire_req_cl_bytes += sample.wireReqClBytes;
       row.wire_req_cl_count += 1;
-      windowCoverage.req_wire_cl_present += 1;
+      coverage.req_wire_cl_present += 1;
     }
     if (sample.reqBodyDecodedBytes != null && sample.reqBodyDecodedMeasured) {
       row.req_body_decoded_bytes += sample.reqBodyDecodedBytes;
       row.req_body_decoded_count += 1;
-      windowCoverage.req_body_decoded_measured += 1;
+      coverage.req_body_decoded_measured += 1;
     }
     if (sample.reqUnmeasured) {
       row.req_unmeasured_count += 1;
-      windowCoverage.req_unmeasured += 1;
+      coverage.req_unmeasured += 1;
     }
 
     if (sample.wireResClBytes != null) {
       row.wire_res_cl_bytes += sample.wireResClBytes;
       row.wire_res_cl_count += 1;
-      windowCoverage.res_wire_cl_present += 1;
+      coverage.res_wire_cl_present += 1;
     }
     if (sample.resDecodedBytes != null && sample.resDecodedMeasured) {
       row.res_decoded_bytes += sample.resDecodedBytes;
       row.res_decoded_count += 1;
-      windowCoverage.res_measured_via_stream += 1;
+      coverage.res_measured_via_stream += 1;
     }
     if (sample.resUnmeasured) {
       row.res_unmeasured_count += 1;
-      windowCoverage.res_unmeasured += 1;
+      coverage.res_unmeasured += 1;
     }
     if (sample.responseNoBody) {
-      windowCoverage.responses_no_body += 1;
+      coverage.responses_no_body += 1;
     }
   } catch (err) {
-    windowCoverage.instrumentation_errors += 1;
+    try {
+      const { bucketMs } = getConfig();
+      const bucketStart = currentBucketStart(sample.endedAtMs || Date.now(), bucketMs);
+      getCoverageForBucketStart(bucketStart).instrumentation_errors += 1;
+    } catch (_inner) {
+      /* */
+    }
     try {
       logger.warn('supabase_traffic_metrics record failed', {
         error: err && err.message ? err.message : 'unknown',
@@ -424,31 +532,207 @@ function recordSample(sample) {
   }
 }
 
-function flushBucket(bucketStart, bucketMs) {
-  const rows = [];
-  for (const [key, row] of buckets.entries()) {
-    if (!key.startsWith(`${bucketStart}|`)) {
+/**
+ * @param {object} sample
+ */
+function recordGranularOp(sample) {
+  if (!granularEnabled()) {
+    return;
+  }
+  try {
+    const { bucketMs } = getConfig();
+    const bucketStart = currentBucketStart(sample.endedAtMs || Date.now(), bucketMs);
+    const job = sample.job || 'unknown';
+    const op = sample.op || '__unknown__';
+    const key = granularKey(bucketStart, job, op);
+    let row = granularBuckets.get(key);
+    if (!row) {
+      row = createEmptyGranularRow();
+      granularBuckets.set(key, row);
+    }
+    row.invocations += 1;
+    if (sample.outcome === 'error') {
+      row.errors += 1;
+    }
+    const duration = sample.durationMs || 0;
+    row.duration_ms_sum += duration;
+    if (duration > row.duration_ms_max) {
+      row.duration_ms_max = duration;
+    }
+    const counters = sample.counters || {};
+    if (counters.rows_returned != null) {
+      row.rows_returned_sum += Number(counters.rows_returned) || 0;
+    }
+    if (counters.cz_ids_requested != null) {
+      row.cz_ids_requested_sum += Number(counters.cz_ids_requested) || 0;
+    }
+    if (counters.rows_sent != null) {
+      row.rows_sent_sum += Number(counters.rows_sent) || 0;
+    }
+    if (counters.rpc_applied != null) {
+      row.rpc_applied_sum += Number(counters.rpc_applied) || 0;
+    }
+    if (counters.rpc_skipped != null) {
+      row.rpc_skipped_sum += Number(counters.rpc_skipped) || 0;
+    }
+    if (counters.enqueued != null) {
+      row.enqueued_sum += Number(counters.enqueued) || 0;
+    }
+    if (counters.candidates != null) {
+      row.candidates_sum += Number(counters.candidates) || 0;
+    }
+  } catch (_err) {
+    const bucketStart = currentBucketStart(Date.now(), getConfig().bucketMs);
+    getCoverageForBucketStart(bucketStart).instrumentation_errors += 1;
+  }
+}
+
+/**
+ * @param {object} sample
+ */
+function recordJobRuntime(sample) {
+  if (!granularEnabled()) {
+    return;
+  }
+  try {
+    const { bucketMs } = getConfig();
+    const bucketStart = currentBucketStart(sample.endedAtMs || Date.now(), bucketMs);
+    const job = sample.job || 'unknown';
+    const key = `rt|${bucketStart}|${job}`;
+    let row = jobRuntimeBuckets.get(key);
+    if (!row) {
+      row = createEmptyJobRuntimeRow();
+      jobRuntimeBuckets.set(key, row);
+    }
+    row.runs += 1;
+    const duration = sample.durationMs || 0;
+    row.duration_ms_sum += duration;
+    if (duration > row.duration_ms_max) {
+      row.duration_ms_max = duration;
+    }
+  } catch (_err) {
+    const bucketStart = currentBucketStart(Date.now(), getConfig().bucketMs);
+    getCoverageForBucketStart(bucketStart).instrumentation_errors += 1;
+  }
+}
+
+/**
+ * Record heap delta max for a job runtime window row.
+ * @param {object} sample
+ */
+function recordJobRuntimeHeap(sample) {
+  if (!granularEnabled()) {
+    return;
+  }
+  try {
+    const { bucketMs } = getConfig();
+    const bucketStart = currentBucketStart(sample.endedAtMs || Date.now(), bucketMs);
+    const job = sample.job || 'unknown';
+    const key = `rt|${bucketStart}|${job}`;
+    let row = jobRuntimeBuckets.get(key);
+    if (!row) {
+      row = createEmptyJobRuntimeRow();
+      jobRuntimeBuckets.set(key, row);
+    }
+    const delta = Number(sample.heapUsedDeltaBytes) || 0;
+    if (delta > row.heap_used_delta_max_bytes) {
+      row.heap_used_delta_max_bytes = delta;
+    }
+  } catch (_err) {
+    /* fail-open */
+  }
+}
+
+function collectGranularOpsForBucket(bucketStart) {
+  const out = [];
+  for (const [key, row] of granularBuckets.entries()) {
+    if (!key.startsWith(`app|${bucketStart}|`)) {
       continue;
     }
     const parts = key.split('|');
-    const job = parts[1] || 'unknown';
-    const method = parts[2] || 'GET';
-    const endpoint = parts.slice(3).join('|') || 'unknown';
-    rows.push({
-      job,
-      method,
-      endpoint,
+    const job = parts[2] || 'unknown';
+    const op = parts.slice(3).join('|') || '__unknown__';
+    out.push({ job, op, ...row });
+    granularBuckets.delete(key);
+  }
+  return out;
+}
+
+function collectJobRuntimeForBucket(bucketStart) {
+  const out = [];
+  for (const [key, row] of jobRuntimeBuckets.entries()) {
+    if (!key.startsWith(`rt|${bucketStart}|`)) {
+      continue;
+    }
+    const job = key.split('|')[2] || 'unknown';
+    out.push({ job, ...row });
+    jobRuntimeBuckets.delete(key);
+  }
+  return out;
+}
+
+function noteMissingWindowsBeforeFlush(bucketStart, bucketMs) {
+  if (lastFlushedBucketStart == null) {
+    return;
+  }
+  if (bucketStart <= lastFlushedBucketStart) {
+    return;
+  }
+  let cursor = lastFlushedBucketStart + bucketMs;
+  while (cursor < bucketStart) {
+    try {
+      logger.info('supabase_traffic_window_missing', {
+        window_id: `stw_${cursor}`,
+        window_start: new Date(cursor).toISOString(),
+        window_end: new Date(cursor + bucketMs).toISOString(),
+        process_boot_id: PROCESS_BOOT_ID,
+        reason: 'no_flush_data',
+      });
+    } catch (_e) {
+      /* fail-open */
+    }
+    cursor += bucketMs;
+  }
+}
+
+function flushBucket(bucketStart, bucketMs) {
+  noteMissingWindowsBeforeFlush(bucketStart, bucketMs);
+
+  const rows = [];
+  for (const [key, row] of buckets.entries()) {
+    const parsed = parseBucketKey(key);
+    if (parsed.bucketStart !== bucketStart) {
+      continue;
+    }
+    const entry = {
+      job: parsed.job,
+      method: parsed.method,
+      endpoint: parsed.endpoint,
       ...row,
-    });
+    };
+    if (parsed.op) {
+      entry.op = parsed.op;
+    }
+    rows.push(entry);
     buckets.delete(key);
   }
 
-  if (rows.length === 0) {
+  const granularOps = collectGranularOpsForBucket(bucketStart);
+  const jobRuntime = collectJobRuntimeForBucket(bucketStart);
+
+  const storedCoverage = coverageByBucket.get(bucketStart);
+  const coverage = storedCoverage
+    ? { ...storedCoverage }
+    : createEmptyCoverage();
+  coverageByBucket.delete(bucketStart);
+
+  if (rows.length === 0 && granularOps.length === 0 && jobRuntime.length === 0) {
+    shadowFingerprints.logShadowFlush(bucketStart);
+    lastFlushedBucketStart = bucketStart;
     return;
   }
 
-  const coverage = { ...windowCoverage };
-  const matched = coverage.supabase_host_matched || 0;
+  const matched = coverage.record_samples || 0;
   const unmeasured = coverage.res_unmeasured || 0;
   coverage.effective_measurement_ratio =
     matched > 0
@@ -458,7 +742,14 @@ function flushBucket(bucketStart, bucketMs) {
     matched > 0
       ? Number((coverage.res_measured_via_stream / matched).toFixed(4))
       : null;
-  windowCoverage = createEmptyCoverage();
+  coverage.requests_totals_mismatch =
+    matched > 0
+      ? Number(
+          (
+            Math.abs(matched - buildWindowTotals(rows).requests) / matched
+          ).toFixed(4),
+        )
+      : null;
 
   const windowStart = new Date(bucketStart).toISOString();
   const windowEnd = new Date(bucketStart + bucketMs).toISOString();
@@ -474,15 +765,23 @@ function flushBucket(bucketStart, bucketMs) {
     totals,
     instrumentation_coverage: coverage,
     byteLimit: logPartBytes,
+    process_boot_id: PROCESS_BOOT_ID,
+    granular_ops: granularOps,
+    job_runtime: jobRuntime,
   });
 
-  for (const meta of metas) {
-    logger.info(LOG_MESSAGE, meta);
+  if (metricsLogEnabled() || granularEnabled()) {
+    for (const meta of metas) {
+      logger.info(LOG_MESSAGE, meta);
+    }
   }
+
+  shadowFingerprints.logShadowFlush(bucketStart);
+  lastFlushedBucketStart = bucketStart;
 }
 
 function flushReadyBuckets(nowMs) {
-  if (!enabled) {
+  if (!instrumentationActive() && !shadowFingerprintsEnabled()) {
     return;
   }
   const { bucketMs } = getConfig();
@@ -494,13 +793,38 @@ function flushReadyBuckets(nowMs) {
       toFlush.add(start);
     }
   }
+  for (const key of granularBuckets.keys()) {
+    const parts = key.split('|');
+    const start = parseInt(parts[1], 10);
+    if (Number.isFinite(start) && start < current) {
+      toFlush.add(start);
+    }
+  }
+  for (const key of jobRuntimeBuckets.keys()) {
+    const start = parseInt(key.split('|')[1], 10);
+    if (Number.isFinite(start) && start < current) {
+      toFlush.add(start);
+    }
+  }
+  for (const bucketStart of coverageByBucket.keys()) {
+    if (bucketStart < current) {
+      toFlush.add(bucketStart);
+    }
+  }
   for (const bucketStart of toFlush) {
     flushBucket(bucketStart, bucketMs);
   }
 }
 
+function shadowFingerprintsEnabled() {
+  return process.env.CZ_FUNNEL_SHADOW_FINGERPRINTS_ENABLED === 'true';
+}
+
 function startFlushTimer() {
-  if (!enabled || flushTimer != null) {
+  if (
+    (!instrumentationActive() && !shadowFingerprintsEnabled()) ||
+    flushTimer != null
+  ) {
     return;
   }
   const { bucketMs } = getConfig();
@@ -508,7 +832,8 @@ function startFlushTimer() {
     try {
       flushReadyBuckets(Date.now());
     } catch (err) {
-      windowCoverage.instrumentation_errors += 1;
+      const bucketStart = currentBucketStart(Date.now(), getConfig().bucketMs);
+      getCoverageForBucketStart(bucketStart).instrumentation_errors += 1;
       try {
         logger.warn('supabase_traffic_metrics flush failed', {
           error: err && err.message ? err.message : 'unknown',
@@ -582,8 +907,7 @@ function createInstrumentedFetch(baseFetch) {
     typeof baseFetch === 'function' ? baseFetch.bind(globalThis) : fetch;
 
   return async function instrumentedFetch(input, init) {
-    windowCoverage.fetch_invocations += 1;
-    if (!enabled) {
+    if (!instrumentationActive()) {
       return underlying(input, init);
     }
 
@@ -616,16 +940,17 @@ function createInstrumentedFetch(baseFetch) {
       return underlying(input, init);
     }
 
-    windowCoverage.supabase_host_matched += 1;
-
     const started = performance.now();
     let job = 'unknown';
     let endpoint = 'unknown';
+    let op = null;
     try {
       job = resolveJob();
       endpoint = normalizeSupabaseEndpoint(requestUrl, method.toUpperCase());
+      op = getSupabaseTrafficOperation();
     } catch (_metaErr) {
-      windowCoverage.instrumentation_errors += 1;
+      const bucketStart = currentBucketStart(Date.now(), getConfig().bucketMs);
+      getCoverageForBucketStart(bucketStart).instrumentation_errors += 1;
     }
 
     const reqHeaders = (init && init.headers) || (input && input.headers);
@@ -637,7 +962,8 @@ function createInstrumentedFetch(baseFetch) {
       reqBodyInfo = measureRequestBody(init);
       reqUnmeasured = !reqBodyInfo.measured && init && init.body != null;
     } catch (_reqMetaErr) {
-      windowCoverage.instrumentation_errors += 1;
+      const bucketStart = currentBucketStart(Date.now(), getConfig().bucketMs);
+      getCoverageForBucketStart(bucketStart).instrumentation_errors += 1;
     }
 
     let response;
@@ -650,6 +976,7 @@ function createInstrumentedFetch(baseFetch) {
           job,
           endpoint,
           method: method.toUpperCase(),
+          op,
           status: 0,
           durationMs,
           endedAtMs: Date.now(),
@@ -664,7 +991,8 @@ function createInstrumentedFetch(baseFetch) {
           responseNoBody: true,
         });
       } catch (_recErr) {
-        windowCoverage.instrumentation_errors += 1;
+        const bucketStart = currentBucketStart(Date.now(), getConfig().bucketMs);
+        getCoverageForBucketStart(bucketStart).instrumentation_errors += 1;
       }
       throw err;
     }
@@ -688,6 +1016,7 @@ function createInstrumentedFetch(baseFetch) {
             job,
             endpoint,
             method: upperMethod,
+            op,
             status: response.status,
             durationMs,
             endedAtMs,
@@ -702,7 +1031,8 @@ function createInstrumentedFetch(baseFetch) {
             responseNoBody: Boolean(streamResult && streamResult.noBody),
           });
         } catch (_finalizeErr) {
-          windowCoverage.instrumentation_errors += 1;
+          const bucketStart = currentBucketStart(Date.now(), getConfig().bucketMs);
+          getCoverageForBucketStart(bucketStart).instrumentation_errors += 1;
         }
       };
 
@@ -733,7 +1063,8 @@ function createInstrumentedFetch(baseFetch) {
         headers: response.headers,
       });
     } catch (_instrErr) {
-      windowCoverage.instrumentation_errors += 1;
+      const bucketStart = currentBucketStart(Date.now(), getConfig().bucketMs);
+      getCoverageForBucketStart(bucketStart).instrumentation_errors += 1;
       return response;
     }
   };
@@ -741,7 +1072,10 @@ function createInstrumentedFetch(baseFetch) {
 
 function resetForTests(options) {
   buckets = new Map();
-  windowCoverage = createEmptyCoverage();
+  coverageByBucket = new Map();
+  granularBuckets = new Map();
+  jobRuntimeBuckets = new Map();
+  lastFlushedBucketStart = null;
   enabled = Boolean(options && options.enabled);
   if (options && options.supabaseOrigin != null) {
     supabaseOrigin = options.supabaseOrigin;
@@ -765,7 +1099,13 @@ function flushNowForTests(nowMs) {
 }
 
 function getCoverageForTests() {
-  return { ...windowCoverage, bucketCount: buckets.size };
+  const merged = createEmptyCoverage();
+  for (const cov of coverageByBucket.values()) {
+    for (const key of Object.keys(merged)) {
+      merged[key] += cov[key] || 0;
+    }
+  }
+  return { ...merged, bucketCount: buckets.size };
 }
 
 function getBucketsForTests() {
@@ -782,9 +1122,16 @@ module.exports = {
   getCoverageForTests,
   getBucketsForTests,
   recordSample,
+  recordGranularOp,
+  recordJobRuntime,
+  recordJobRuntimeHeap,
   packWindowRowsIntoLogParts,
   serializedLoggerLineBytes,
   getLogPartByteLimit,
   buildWindowTotals,
+  instrumentationActive,
+  metricsLogEnabled,
+  granularEnabled,
   LOG_MESSAGE,
+  PROCESS_BOOT_ID,
 };

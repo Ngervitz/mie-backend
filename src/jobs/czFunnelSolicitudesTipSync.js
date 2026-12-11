@@ -13,6 +13,7 @@ const {
   readCursor,
   writeCursor,
 } = require('./czFunnelSync');
+const { withJobRuntime } = require('../lib/czFunnelSyncGranularOps');
 
 const JOB_NAME = 'cz_funnel_solicitudes_tip_sync';
 const JOB_LOCK_TTL_SECONDS = 3 * 60;
@@ -139,6 +140,7 @@ async function runCzFunnelSolicitudesTipSync(deps) {
   }
 
   try {
+    return await withJobRuntime(JOB_NAME, async function () {
     const cursor = await readCursor(SOURCE_TIP);
     const resolved = resolveTipReadSince(cursor, nowMs);
     summary.initialSince = resolved.sinceIso;
@@ -204,6 +206,7 @@ async function runCzFunnelSolicitudesTipSync(deps) {
     });
 
     return summary;
+    });
   } catch (err) {
     const message = err && err.message ? String(err.message) : 'unknown';
     summary.ok = false;

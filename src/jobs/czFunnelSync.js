@@ -31,6 +31,12 @@ const { toGuardedUpsertPayloadRow } = require('../lib/czFunnelSolicitudesUpsertF
 const {
   syncCdvSheetAfterHistoricoPersist: defaultCdvSheetSync,
 } = require('../lib/cdvSheetSync');
+const {
+  OPS,
+  withGranularOperation,
+  withJobRuntime,
+} = require('../lib/czFunnelSyncGranularOps');
+const shadowFingerprints = require('../lib/czFunnelShadowFingerprints');
 
 let cdvSheetSyncFn = defaultCdvSheetSync;
 
@@ -275,91 +281,122 @@ function mapHistoricoRows(items, nowIso) {
 }
 
 async function upsertSolicitudEstados(rows) {
-  if (!rows.length) return 0;
-  let upserted = 0;
-  for (let i = 0; i < rows.length; i += HISTORICO_UPSERT_CHUNK) {
-    const chunk = rows.slice(i, i + HISTORICO_UPSERT_CHUNK);
-    const { error } = await supabase.from(SOURCE_SOLICITUD_ESTADOS).upsert(chunk, {
-      onConflict: 'cz_historico_id',
-    });
-    if (error) {
-      logger.error('CZ funnel historico persist failed', {
-        kind: 'cz_funnel_historico',
-        reason: 'upsert_failed',
-        chunk_size: chunk.length,
-      });
-      throw new Error(
-        `${SOURCE_SOLICITUD_ESTADOS} upsert failed: ${error.message}`,
-      );
-    }
-    upserted += chunk.length;
-  }
-  return upserted;
+  return withGranularOperation(
+    OPS.G_upsert_historico,
+    async function () {
+      if (!rows.length) return 0;
+      let upserted = 0;
+      for (let i = 0; i < rows.length; i += HISTORICO_UPSERT_CHUNK) {
+        const chunk = rows.slice(i, i + HISTORICO_UPSERT_CHUNK);
+        const { error } = await supabase.from(SOURCE_SOLICITUD_ESTADOS).upsert(chunk, {
+          onConflict: 'cz_historico_id',
+        });
+        if (error) {
+          logger.error('CZ funnel historico persist failed', {
+            kind: 'cz_funnel_historico',
+            reason: 'upsert_failed',
+            chunk_size: chunk.length,
+          });
+          throw new Error(
+            `${SOURCE_SOLICITUD_ESTADOS} upsert failed: ${error.message}`,
+          );
+        }
+        upserted += chunk.length;
+      }
+      return upserted;
+    },
+    function (upserted) {
+      return { rows_sent: rows.length, rows_returned: upserted };
+    },
+  );
 }
 
 async function loadExistingParentCzIds(czIds) {
-  const set = new Set();
-  if (!czIds.length) return set;
-  for (let i = 0; i < czIds.length; i += EXISTING_SUMMARY_SELECT_CHUNK) {
-    const chunk = czIds.slice(i, i + EXISTING_SUMMARY_SELECT_CHUNK);
-    const { data, error } = await supabase
-      .from(SOURCE_SOLICITUDES)
-      .select('cz_id')
-      .in('cz_id', chunk);
-    if (error) {
-      throw new Error(
-        `${SOURCE_SOLICITUDES} parent existence lookup failed: ${error.message}`,
-      );
-    }
-    for (const row of data || []) {
-      const id = Number(row.cz_id);
-      if (Number.isFinite(id)) set.add(id);
-    }
-  }
-  return set;
+  return withGranularOperation(
+    OPS.B_loadExistingParentCzIds,
+    async function () {
+      const set = new Set();
+      if (!czIds.length) return set;
+      for (let i = 0; i < czIds.length; i += EXISTING_SUMMARY_SELECT_CHUNK) {
+        const chunk = czIds.slice(i, i + EXISTING_SUMMARY_SELECT_CHUNK);
+        const { data, error } = await supabase
+          .from(SOURCE_SOLICITUDES)
+          .select('cz_id')
+          .in('cz_id', chunk);
+        if (error) {
+          throw new Error(
+            `${SOURCE_SOLICITUDES} parent existence lookup failed: ${error.message}`,
+          );
+        }
+        for (const row of data || []) {
+          const id = Number(row.cz_id);
+          if (Number.isFinite(id)) set.add(id);
+        }
+      }
+      return set;
+    },
+    function (set) {
+      return {
+        rows_returned: set.size,
+        cz_ids_requested: czIds.length,
+      };
+    },
+  );
 }
 
 async function loadExistingJtByCzId(czIds) {
-  const map = new Map();
-  if (!czIds.length) return map;
-  for (let i = 0; i < czIds.length; i += EXISTING_SUMMARY_SELECT_CHUNK) {
-    const chunk = czIds.slice(i, i + EXISTING_SUMMARY_SELECT_CHUNK);
-    const { data, error } = await supabase
-      .from(SOURCE_SOLICITUDES)
-      .select(
-        'cz_id, tracking_data_summary, celular, updated_at_src, solicitudes_estados_id',
-      )
-      .in('cz_id', chunk);
-    if (error) {
-      throw new Error(
-        `${SOURCE_SOLICITUDES} existing jt lookup failed: ${error.message}`,
-      );
-    }
-    for (const row of data || []) {
-      const czId = Number(row.cz_id);
-      if (!Number.isFinite(czId)) continue;
-      const summary = row.tracking_data_summary;
-      const jt = normalizeJt(
-        summary && typeof summary === 'object' && !Array.isArray(summary)
-          ? summary.jt
-          : null,
-      );
-      map.set(czId, {
-        jt: jt || null,
-        summary:
-          summary && typeof summary === 'object' && !Array.isArray(summary)
-            ? summary
-            : null,
-        celular: row.celular != null && row.celular !== '' ? String(row.celular) : null,
-        updated_at_src: row.updated_at_src,
-        solicitudes_estados_id:
-          row.solicitudes_estados_id != null
-            ? Number(row.solicitudes_estados_id)
-            : null,
-      });
-    }
-  }
-  return map;
+  return withGranularOperation(
+    OPS.A_loadExistingJtByCzId,
+    async function () {
+      const map = new Map();
+      if (!czIds.length) return map;
+      for (let i = 0; i < czIds.length; i += EXISTING_SUMMARY_SELECT_CHUNK) {
+        const chunk = czIds.slice(i, i + EXISTING_SUMMARY_SELECT_CHUNK);
+        const { data, error } = await supabase
+          .from(SOURCE_SOLICITUDES)
+          .select(
+            'cz_id, tracking_data_summary, celular, updated_at_src, solicitudes_estados_id',
+          )
+          .in('cz_id', chunk);
+        if (error) {
+          throw new Error(
+            `${SOURCE_SOLICITUDES} existing jt lookup failed: ${error.message}`,
+          );
+        }
+        for (const row of data || []) {
+          const czId = Number(row.cz_id);
+          if (!Number.isFinite(czId)) continue;
+          const summary = row.tracking_data_summary;
+          const jt = normalizeJt(
+            summary && typeof summary === 'object' && !Array.isArray(summary)
+              ? summary.jt
+              : null,
+          );
+          map.set(czId, {
+            jt: jt || null,
+            summary:
+              summary && typeof summary === 'object' && !Array.isArray(summary)
+                ? summary
+                : null,
+            celular:
+              row.celular != null && row.celular !== '' ? String(row.celular) : null,
+            updated_at_src: row.updated_at_src,
+            solicitudes_estados_id:
+              row.solicitudes_estados_id != null
+                ? Number(row.solicitudes_estados_id)
+                : null,
+          });
+        }
+      }
+      return map;
+    },
+    function (map) {
+      return {
+        rows_returned: map.size,
+        cz_ids_requested: czIds.length,
+      };
+    },
+  );
 }
 
 async function upsertGrantedLoans(items) {
@@ -431,12 +468,18 @@ async function upsertSolicitudes(items, opts) {
     });
   }
 
+  const incomingByCzId = new Map();
+  for (const row of mappedRows) {
+    incomingByCzId.set(row.cz_id, Object.assign({}, row));
+  }
+
   const allCzIds = mappedRows.map(function (r) {
     return r.cz_id;
   });
   const existingJt = await loadExistingJtByCzId(allCzIds);
 
   const payloadRows = [];
+  const mergedByCzId = new Map();
   for (const row of mappedRows) {
     const existing = existingJt.get(row.cz_id) || null;
     const sourceItem = itemsByCzId.get(row.cz_id);
@@ -454,7 +497,9 @@ async function upsertSolicitudes(items, opts) {
       row.celular,
       existing && existing.celular ? existing.celular : null,
     );
-    payloadRows.push(toGuardedUpsertPayloadRow(row, sourceItem));
+    const payloadRow = toGuardedUpsertPayloadRow(row, sourceItem);
+    payloadRows.push(payloadRow);
+    mergedByCzId.set(row.cz_id, payloadRow);
   }
 
   const mapped = mapHistoricoRows(items, now);
@@ -468,15 +513,36 @@ async function upsertSolicitudes(items, opts) {
   let parentUpserted = 0;
   let parentSkippedStale = 0;
   if (payloadRows.length) {
-    const { data, error } = await supabase.rpc('cz_funnel_upsert_solicitudes_guarded', {
-      p_rows: payloadRows,
-    });
-    if (error) {
-      throw new Error(`${SOURCE_SOLICITUDES} guarded upsert failed: ${error.message}`);
-    }
-    const parsed = data && typeof data === 'object' ? data : {};
-    parentUpserted = Number(parsed.applied) || 0;
-    parentSkippedStale = Number(parsed.skipped) || 0;
+  const guardedResult = await withGranularOperation(
+      OPS.F_guarded_upsert_solicitudes,
+      async function () {
+        const { data, error } = await supabase.rpc(
+          'cz_funnel_upsert_solicitudes_guarded',
+          {
+            p_rows: payloadRows,
+          },
+        );
+        if (error) {
+          throw new Error(
+            `${SOURCE_SOLICITUDES} guarded upsert failed: ${error.message}`,
+          );
+        }
+        const parsed = data && typeof data === 'object' ? data : {};
+        return {
+          applied: Number(parsed.applied) || 0,
+          skipped: Number(parsed.skipped) || 0,
+        };
+      },
+      function (parsed) {
+        return {
+          rows_sent: payloadRows.length,
+          rpc_applied: parsed.applied,
+          rpc_skipped: parsed.skipped,
+        };
+      },
+    );
+    parentUpserted = guardedResult.applied;
+    parentSkippedStale = guardedResult.skipped;
   }
 
   let histRows = mapped.rows;
@@ -530,6 +596,21 @@ async function upsertSolicitudes(items, opts) {
       .map((r) => r.ci)
       .filter((ci) => ci != null),
   );
+
+  const histByCzId = new Map();
+  for (const histRow of mapped.rows) {
+    const parentId = Number(histRow.cz_solicitud_id);
+    if (!Number.isFinite(parentId)) continue;
+    if (!histByCzId.has(parentId)) {
+      histByCzId.set(parentId, []);
+    }
+    histByCzId.get(parentId).push(histRow);
+  }
+  shadowFingerprints.observeSolicitudesPage({
+    incomingByCzId,
+    mergedByCzId,
+    histByCzId,
+  });
 
   const stats = {
     parentUpserted: parentUpserted,
@@ -808,6 +889,7 @@ async function runCzFunnelSync() {
   }
 
   try {
+    return await withJobRuntime('cz_funnel_data_sync', async function () {
     summary.grantedLoans = await syncSource({
       sourceName: SOURCE_GRANTED,
       apiPath: '/cdv_granted_loans',
@@ -898,6 +980,7 @@ async function runCzFunnelSync() {
     });
 
     return summary;
+    });
   } finally {
     await releaseJobLock(lockedBy);
   }

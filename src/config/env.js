@@ -153,4 +153,8 @@ module.exports = {
   // Paso 0.1 — Supabase traffic aggregates (15 min). Default off; exact "true" enables.
   supabaseTrafficMetricsEnabled:
     optionalTrimmedEnv('SUPABASE_TRAFFIC_METRICS_ENABLED') === 'true',
+  supabaseTrafficGranularEnabled:
+    optionalTrimmedEnv('SUPABASE_TRAFFIC_GRANULAR_ENABLED') === 'true',
+  czFunnelShadowFingerprintsEnabled:
+    optionalTrimmedEnv('CZ_FUNNEL_SHADOW_FINGERPRINTS_ENABLED') === 'true',
 };

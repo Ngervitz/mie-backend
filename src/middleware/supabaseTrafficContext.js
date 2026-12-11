@@ -13,8 +13,16 @@ function httpJobId(req) {
   return `http:${method} ${path}`;
 }
 
+function trafficJobContextEnabled() {
+  return (
+    env.supabaseTrafficMetricsEnabled ||
+    env.supabaseTrafficGranularEnabled ||
+    env.czFunnelShadowFingerprintsEnabled
+  );
+}
+
 function supabaseTrafficHttpMiddleware(req, res, next) {
-  if (!env.supabaseTrafficMetricsEnabled) {
+  if (!trafficJobContextEnabled()) {
     next();
     return;
   }
@@ -26,7 +34,7 @@ function supabaseTrafficHttpMiddleware(req, res, next) {
 }
 
 function supabaseTrafficJobsMiddleware(req, res, next) {
-  if (!env.supabaseTrafficMetricsEnabled) {
+  if (!trafficJobContextEnabled()) {
     next();
     return;
   }

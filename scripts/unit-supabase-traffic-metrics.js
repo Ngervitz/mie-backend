@@ -357,6 +357,135 @@ async function runTests() {
     void LOG_MESSAGE;
   }
 
+  {
+    process.env.SUPABASE_TRAFFIC_GRANULAR_ENABLED = 'true';
+    resetForTests({ enabled: true, supabaseOrigin: SUPABASE_ORIGIN });
+    setEnabledForTests(true);
+    const {
+      runWithSupabaseTrafficOperation,
+    } = require('../src/lib/supabaseTrafficOperationContext');
+    const base = async function () {
+      return jsonResponse([{ id: 1 }]);
+    };
+    const fetch = createInstrumentedFetch(base);
+    const response = await runWithSupabaseTrafficJob('cz_funnel_data_sync', () =>
+      runWithSupabaseTrafficOperation('A_loadExistingJtByCzId', () => fetch(BASE)),
+    );
+    await drain(response);
+    let foundOp = false;
+    for (const key of getBucketsForTests().keys()) {
+      if (key.indexOf('A_loadExistingJtByCzId') >= 0) {
+        foundOp = true;
+      }
+    }
+    assert.ok(foundOp, 'expected granular op in bucket key');
+    delete process.env.SUPABASE_TRAFFIC_GRANULAR_ENABLED;
+  }
+
+  {
+    resetForTests({ enabled: true, supabaseOrigin: SUPABASE_ORIGIN });
+    setEnabledForTests(true);
+    const { recordSample, buildWindowTotals } = require('../src/lib/supabaseTrafficMetrics');
+    const endedAtMs = Date.now();
+    recordSample({
+      job: 'cz_funnel_data_sync',
+      endpoint: 'GET /rest/v1/cz_funnel_solicitudes',
+      method: 'GET',
+      status: 200,
+      durationMs: 2,
+      endedAtMs,
+      wireReqClBytes: null,
+      reqBodyDecodedBytes: null,
+      reqBodyDecodedMeasured: false,
+      reqUnmeasured: false,
+      wireResClBytes: 10,
+      resDecodedBytes: 10,
+      resDecodedMeasured: true,
+      resUnmeasured: false,
+      responseNoBody: false,
+    });
+    const covBefore = getCoverageForTests();
+    assert.strictEqual(covBefore.record_samples >= 1, true);
+    assert.strictEqual(
+      covBefore.supabase_host_matched,
+      covBefore.record_samples,
+    );
+    flushNowForTests(endedAtMs);
+  }
+
+  {
+    process.env.SUPABASE_TRAFFIC_GRANULAR_ENABLED = 'true';
+    const {
+      packWindowRowsIntoLogParts,
+      serializedLoggerLineBytes,
+      recordGranularOp,
+      buildWindowTotals,
+    } = require('../src/lib/supabaseTrafficMetrics');
+    const rows = Array.from({ length: 20 }, (_, i) => ({
+      job: 'cz_funnel_data_sync',
+      method: 'GET',
+      endpoint: `GET /rest/v1/t_${i}`,
+      op: 'A_loadExistingJtByCzId',
+      requests: 5,
+      duration_ms_sum: 50,
+      duration_ms_max: 10,
+      status: { '200': 5 },
+      wire_req_cl_bytes: 0,
+      wire_req_cl_count: 0,
+      req_body_decoded_bytes: 0,
+      req_body_decoded_count: 0,
+      req_unmeasured_count: 0,
+      wire_res_cl_bytes: 1000,
+      wire_res_cl_count: 1,
+      res_decoded_bytes: 2000,
+      res_decoded_count: 1,
+      res_unmeasured_count: 0,
+    }));
+    const granular_ops = [
+      {
+        job: 'cz_funnel_data_sync',
+        op: 'A_loadExistingJtByCzId',
+        invocations: 100,
+        duration_ms_sum: 9999,
+        rows_returned_sum: 5000,
+      },
+    ];
+    const job_runtime = [
+      {
+        job: 'cz_funnel_data_sync',
+        runs: 10,
+        duration_ms_sum: 120000,
+        heap_used_delta_max_bytes: 5000000,
+      },
+    ];
+    const metas = packWindowRowsIntoLogParts({
+      window_id: 'stw_footer',
+      window_start: '2026-01-01T00:00:00.000Z',
+      window_end: '2026-01-01T00:15:00.000Z',
+      rows,
+      totals: buildWindowTotals(rows),
+      instrumentation_coverage: {
+        record_samples: 100,
+        supabase_host_matched: 100,
+        res_measured_via_stream: 95,
+        res_unmeasured: 0,
+        instrumentation_errors: 0,
+      },
+      byteLimit: 8192,
+      process_boot_id: 'test-boot',
+      granular_ops,
+      job_runtime,
+    });
+    for (const meta of metas) {
+      assert.ok(
+        serializedLoggerLineBytes(meta) <= 8192,
+        'footer with granular blocks must respect byte limit',
+      );
+    }
+    void recordGranularOp;
+    delete process.env.SUPABASE_TRAFFIC_GRANULAR_ENABLED;
+  }
+
   console.log('unit-supabase-traffic-metrics: all passed');
 }
 

@@ -5,6 +5,7 @@ const env = require('../config/env');
 const {
   createInstrumentedFetch,
   startFlushTimer,
+  instrumentationActive,
 } = require('../lib/supabaseTrafficMetrics');
 
 const clientOptions = {
@@ -13,7 +14,7 @@ const clientOptions = {
   },
 };
 
-if (env.supabaseTrafficMetricsEnabled) {
+if (instrumentationActive() || env.czFunnelShadowFingerprintsEnabled) {
   clientOptions.global = {
     fetch: createInstrumentedFetch(globalThis.fetch),
   };

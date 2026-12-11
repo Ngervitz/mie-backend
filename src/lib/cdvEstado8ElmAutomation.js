@@ -12,6 +12,10 @@ const { createElmOrchestrator } = require('../services/elm/orchestrator');
 const { createElmRepository } = require('../services/elm/repository');
 const { evaluateCiResendHold, readElmSendRowsByCis } = require('./rejectedElmResendGuard');
 const { readPostReferralRejectionStatuses } = require('../services/elm/classification');
+const {
+  OPS,
+  withGranularOperation,
+} = require('./czFunnelSyncGranularOps');
 
 const QUEUE_TABLE = 'cdv_estado8_elm_queue';
 const STALE_PROCESSING_MS = 20 * 60 * 1000;
@@ -155,16 +159,28 @@ async function enqueueEstado8Candidates(candidateMap, config) {
  * @param {object} [deps]
  */
 async function enqueueCdvEstado8FromSync(candidateMap, deps) {
-  const d = deps || {};
-  const config = d.config || readCdvEstado8ElmConfig();
-  if (!config.automationEnabled) {
-    return { ok: true, skipped: 'automation_disabled' };
-  }
-  if (!candidateMap || candidateMap.size === 0) {
-    return { ok: true, skipped: 'no_candidates_in_batch' };
-  }
-  const enqueue = await enqueueEstado8Candidates(candidateMap, config);
-  return { ok: true, enqueue: enqueue };
+  return withGranularOperation(
+    OPS.H_enqueue_cdv_estado8,
+    async function () {
+      const d = deps || {};
+      const config = d.config || readCdvEstado8ElmConfig();
+      if (!config.automationEnabled) {
+        return { ok: true, skipped: 'automation_disabled' };
+      }
+      if (!candidateMap || candidateMap.size === 0) {
+        return { ok: true, skipped: 'no_candidates_in_batch' };
+      }
+      const enqueue = await enqueueEstado8Candidates(candidateMap, config);
+      return { ok: true, enqueue: enqueue };
+    },
+    function (result) {
+      const enqueue = result && result.enqueue ? result.enqueue : {};
+      return {
+        candidates: enqueue.candidates || (candidateMap && candidateMap.size) || 0,
+        enqueued: enqueue.enqueued || 0,
+      };
+    },
+  );
 }
 
 function terminalSkipFromHold(hold) {
@@ -228,6 +244,20 @@ async function reconcileStaleProcessing(nowMs, sbClient) {
  * @param {object} [deps]
  */
 async function processCdvEstado8ElmQueue(deps) {
+  return withGranularOperation(
+    OPS.E_processCdvEstado8ElmQueue,
+    async function () {
+      return processCdvEstado8ElmQueueInner(deps);
+    },
+    function (result) {
+      const processed =
+        result && Array.isArray(result.processed) ? result.processed.length : 0;
+      return { rows_returned: processed };
+    },
+  );
+}
+
+async function processCdvEstado8ElmQueueInner(deps) {
   const d = deps || {};
   const sb = d.supabase || supabase;
   const config = d.config || readCdvEstado8ElmConfig();

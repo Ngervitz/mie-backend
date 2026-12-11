@@ -14,6 +14,10 @@
  */
 
 const logger = require('./logger');
+const {
+  OPS,
+  withGranularOperation,
+} = require('./czFunnelSyncGranularOps');
 
 const CDV_ESTADO_ID = 8;
 const SHEETS_SCOPE = 'https://www.googleapis.com/auth/spreadsheets';
@@ -308,6 +312,19 @@ function buildSheetRow(candidate) {
  * No jt → empty. Never infer by CI alone.
  */
 async function resolveBasesForCandidates(supabase, candidates, deps) {
+  return withGranularOperation(
+    OPS.D_resolveBasesForCandidates,
+    async function () {
+      return resolveBasesForCandidatesInner(supabase, candidates, deps);
+    },
+    function (out) {
+      const list = Array.isArray(candidates) ? candidates : [];
+      return { rows_returned: out.size, cz_ids_requested: list.length };
+    },
+  );
+}
+
+async function resolveBasesForCandidatesInner(supabase, candidates, deps) {
   const out = new Map();
   const list = Array.isArray(candidates) ? candidates : [];
   list.forEach(function (c) {
@@ -545,6 +562,18 @@ async function copyEstadoDataValidation(
 }
 
 async function loadPersistedEstado8(supabase) {
+  return withGranularOperation(
+    OPS.C_loadPersistedEstado8,
+    async function () {
+      return loadPersistedEstado8Inner(supabase);
+    },
+    function (rows) {
+      return { rows_returned: rows.length };
+    },
+  );
+}
+
+async function loadPersistedEstado8Inner(supabase) {
   if (!supabase || typeof supabase.from !== 'function') return [];
   const { data: estadoRows, error: estadoErr } = await supabase
     .from('cz_funnel_solicitud_estados')
